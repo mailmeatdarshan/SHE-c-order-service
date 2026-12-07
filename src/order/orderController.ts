@@ -4,6 +4,7 @@ import createHttpError from "http-errors";
 import mongoose from "mongoose";
 import { Logger } from "winston";
 import { CustomerService } from "../customer/customerService";
+import { CouponService } from "../coupon/couponService";
 import { OrderService } from "./orderService";
 import {
   OrderItem,
@@ -85,6 +86,7 @@ export class OrderController {
   constructor(
     private orderService: OrderService,
     private customerService: CustomerService,
+    private couponService: CouponService,
     private logger: Logger,
   ) {}
 
@@ -128,23 +130,36 @@ export class OrderController {
       return next(createHttpError(400, "Invalid shipping method"));
     }
 
+    const totalUnits = cart.reduce((sum, item) => sum + item.quantity, 0);
+    const bulkPercent =
+      totalUnits >= 10 ? 30 : totalUnits >= 5 ? 20 : totalUnits >= 2 ? 15 : 0;
     const subtotal = cart.reduce(
       (sum, item) => sum + item.price * item.quantity,
       0,
     );
-    const requestedDiscount = Number(body.discountTotal ?? 0);
-    const discountTotal =
-      Number.isFinite(requestedDiscount) && requestedDiscount > 0
-        ? Math.min(subtotal, Math.round(requestedDiscount))
-        : 0;
+    const bulkDiscount = Math.round((subtotal * bulkPercent) / 100);
+    const afterBulk = Math.max(0, subtotal - bulkDiscount);
+
+    let normalizedCouponCode: string | undefined;
+    let couponDiscount = 0;
+
+    if (typeof body.couponCode === "string" && body.couponCode.trim()) {
+      const coupon = await this.couponService.getByCode(body.couponCode);
+      if (!coupon) {
+        return next(createHttpError(400, "Invalid coupon code"));
+      }
+      if (coupon.validUpto.getTime() < Date.now()) {
+        return next(createHttpError(400, "Coupon code has expired"));
+      }
+      normalizedCouponCode = coupon.code;
+      couponDiscount = Math.round((afterBulk * coupon.discount) / 100);
+    }
+
+    const discountTotal = Math.min(subtotal, bulkDiscount + couponDiscount);
     const afterDiscount = Math.max(0, subtotal - discountTotal);
     const deliveryCharges =
       shippingMethod === "express" ? 499 : afterDiscount >= 5000 ? 0 : 250;
-    const requestedTaxes = Number(body.taxes ?? 0);
-    const taxes =
-      Number.isFinite(requestedTaxes) && requestedTaxes >= 0
-        ? Math.round(requestedTaxes)
-        : 0;
+    const taxes = Math.round(afterDiscount * 0.18);
     const total = Math.max(0, afterDiscount + deliveryCharges + taxes);
 
     const order = await this.orderService.create({
@@ -158,10 +173,7 @@ export class OrderController {
           : undefined,
       paymentMode,
       shippingMethod,
-      couponCode:
-        typeof body.couponCode === "string" && body.couponCode.trim()
-          ? body.couponCode.trim().toUpperCase()
-          : undefined,
+      couponCode: normalizedCouponCode,
       subtotal,
       discountTotal,
       deliveryCharges,

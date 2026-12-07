@@ -21,6 +21,11 @@ export class CouponService {
     return await couponModel.find().sort({ createdAt: -1 });
   }
 
+  /** Find a coupon by normalized uppercase code. */
+  async getByCode(code: string) {
+    return await couponModel.findOne({ code: code.trim().toUpperCase() });
+  }
+
   /** Delete a coupon by ID and return the removed document if found. */
   async delete(couponId: string) {
     return await couponModel.findByIdAndDelete(couponId);

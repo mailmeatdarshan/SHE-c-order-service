@@ -26,6 +26,8 @@ router.get(
   asyncWrapper(couponController.getList),
 );
 
+router.post("/verify", authenticate, asyncWrapper(couponController.verify));
+
 router.put(
   "/:id",
   authenticate,

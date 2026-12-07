@@ -165,4 +165,34 @@ export class CouponController {
       coupon,
     });
   };
+
+  /** Verify a coupon code for checkout without exposing admin coupon records. */
+  verify = async (req: Request, res: Response, next: NextFunction) => {
+    const rawCode = (req.body as { code?: unknown } | undefined)?.code;
+    if (typeof rawCode !== "string" || !rawCode.trim()) {
+      return next(createHttpError(400, "Coupon code is required"));
+    }
+
+    const coupon = await this.couponService.getByCode(rawCode);
+    if (!coupon) {
+      return next(createHttpError(404, "Invalid coupon code"));
+    }
+
+    if (coupon.validUpto.getTime() < Date.now()) {
+      return next(createHttpError(400, "Coupon code has expired"));
+    }
+
+    this.logger.info("Coupon verified", {
+      couponId: coupon._id,
+      code: coupon.code,
+    });
+
+    return res.status(200).json({
+      valid: true,
+      code: coupon.code,
+      title: coupon.title,
+      discount: coupon.discount,
+      validUpto: coupon.validUpto,
+    });
+  };
 }

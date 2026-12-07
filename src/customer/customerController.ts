@@ -1,6 +1,7 @@
 import { NextFunction, Response } from "express";
 import { Request } from "express-jwt";
 import createHttpError from "http-errors";
+import mongoose from "mongoose";
 import { Logger } from "winston";
 import { CustomerService } from "./customerService";
 
@@ -52,5 +53,43 @@ export class CustomerController {
     });
 
     return res.status(200).json({ success: true, customer: existingCustomer });
+  };
+
+
+  addAddress = async (req: Request, res: Response, next: NextFunction) => {
+    if (!req.auth?.sub) {
+      return next(createHttpError(401, "Unauthorized"));
+    }
+
+    const { sub: userId } = req.auth;
+    const customerId = req.params.id;
+
+    if (!mongoose.isValidObjectId(customerId)) {
+      return next(createHttpError(400, "Invalid customer ID"));
+    }
+
+    const rawAddress = req.body?.address;
+    if (typeof rawAddress !== "string" || !rawAddress.trim()) {
+      return next(createHttpError(400, "Address is required"));
+    }
+
+    const customer = await this.customerService.addAddress({
+      customerId,
+      userId,
+      address: rawAddress.trim(),
+      isDefault:
+        typeof req.body?.isDefault === "boolean" ? req.body.isDefault : false,
+    });
+
+    if (!customer) {
+      return next(createHttpError(404, "Customer not found"));
+    }
+
+    this.logger.info("Customer address added", {
+      customerId: customer._id,
+      userId,
+    });
+
+    return res.status(200).json({ success: true, customer });
   };
 }

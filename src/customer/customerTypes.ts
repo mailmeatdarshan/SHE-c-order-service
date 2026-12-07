@@ -21,11 +21,9 @@ export interface CreateCustomerData {
   addresses?: Address[];
 }
 
-
-export interface CreateCustomerData {
+export interface AddAddressData {
+  customerId: string;
   userId: string;
-  firstName: string;
-  lastName: string;
-  email: string;
-  addresses?: Address[];
+  address: string;
+  isDefault?: boolean;
 }

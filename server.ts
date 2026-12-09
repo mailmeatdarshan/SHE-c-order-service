@@ -13,12 +13,13 @@ const startServer = async () => {
     await connectDB();
 
     broker = createMessageBroker();
+    await broker.connectProducer();
     await broker.connectConsumer();
     const productTopic = config.has("kafka.topic")
       ? config.get<string>("kafka.topic")
       : "product";
     await broker.consumeMessage([productTopic], false);
-    logger.info("Kafka consumer connected and subscribed", {
+    logger.info("Kafka producer & consumer connected", {
       topics: [productTopic],
     });
 
@@ -30,7 +31,10 @@ const startServer = async () => {
       });
 
     const shutdown = async () => {
-      await broker?.disconnectConsumer();
+      await Promise.allSettled([
+        broker?.disconnectConsumer(),
+        broker?.disconnectProducer(),
+      ]);
       server.close(() => process.exit(0));
     };
 
@@ -38,7 +42,10 @@ const startServer = async () => {
     process.once("SIGTERM", () => void shutdown());
   } catch (err) {
     if (broker) {
-      await broker.disconnectConsumer().catch(() => {});
+      await Promise.allSettled([
+        broker.disconnectConsumer(),
+        broker.disconnectProducer(),
+      ]);
     }
     logger.error("Error happened: ", err);
     process.exit(1);

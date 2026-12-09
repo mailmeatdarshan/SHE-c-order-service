@@ -73,3 +73,9 @@ export interface CreateOrderData {
   paymentStatus: PaymentStatus;
   orderStatus: OrderStatus;
 }
+
+export enum OrderEvents {
+  ORDER_CREATE = "ORDER_CREATE",
+  ORDER_STATUS_UPDATE = "ORDER_STATUS_UPDATE",
+}
+

@@ -1,15 +1,18 @@
 import logger from "../config/logger";
-import productCacheModel from "./productCacheModel";
+import productCacheModel, {
+  ProductPriceConfiguration,
+} from "./productCacheModel";
 
 interface ProductEventPayload {
   event_type?: string;
   data?: {
     id?: string;
-    priceConfiguration?: Record<string, unknown>;
+    name?: string;
+    priceConfiguration?: ProductPriceConfiguration;
   };
 }
 
-/** Upsert cached product pricing in MongoDB from catalog-service Kafka events. */
+/** Sync product pricing cache (upsert/delete) from catalog-service Kafka events. */
 export async function handleProductUpdate(rawValue: string): Promise<void> {
   let parsed: ProductEventPayload;
   try {
@@ -21,10 +24,23 @@ export async function handleProductUpdate(rawValue: string): Promise<void> {
 
   const eventType = parsed.event_type;
   const productId = parsed.data?.id ? String(parsed.data.id) : "";
-  const priceConfiguration = parsed.data?.priceConfiguration;
 
+  if (!productId) {
+    logger.debug("Ignoring product event without product ID", { eventType });
+    return;
+  }
+
+  if (eventType === "PRODUCT_DELETE") {
+    await productCacheModel.deleteOne({ productId });
+    logger.info("Removed deleted product from order-service cache", {
+      eventType,
+      productId,
+    });
+    return;
+  }
+
+  const priceConfiguration = parsed.data?.priceConfiguration;
   if (
-    !productId ||
     !priceConfiguration ||
     (eventType !== "PRODUCT_CREATE" && eventType !== "PRODUCT_UPDATE")
   ) {
@@ -32,9 +48,18 @@ export async function handleProductUpdate(rawValue: string): Promise<void> {
     return;
   }
 
+  const updateFields: {
+    priceConfiguration: ProductPriceConfiguration;
+    name?: string;
+  } = { priceConfiguration };
+
+  if (typeof parsed.data?.name === "string" && parsed.data.name.trim()) {
+    updateFields.name = parsed.data.name.trim();
+  }
+
   await productCacheModel.findOneAndUpdate(
     { productId },
-    { $set: { priceConfiguration } },
+    { $set: updateFields },
     { upsert: true, new: true },
   );
 

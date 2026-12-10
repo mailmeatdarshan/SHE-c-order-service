@@ -350,25 +350,47 @@ export class OrderController {
     const taxes = Math.round(afterDiscount * 0.18);
     const total = Math.max(0, afterDiscount + deliveryCharges + taxes);
 
-    // Reserve idempotency lock atomically before creating order
-    if (idempotencyKey) {
-      try {
-        await idempotencyModel.create({
+    // Atomically persist Order + Idempotency record inside one MongoDB ACID transaction
+    let order;
+    try {
+      order = await this.orderService.createWithTransaction(
+        {
+          customerId: customer._id,
+          userId,
+          cart,
+          address: body.address.trim(),
+          comment:
+            typeof body.comment === "string" && body.comment.trim()
+              ? body.comment.trim()
+              : undefined,
+          paymentMode,
+          shippingMethod,
+          couponCode: normalizedCouponCode,
+          subtotal,
+          discountTotal,
+          deliveryCharges,
+          taxes,
+          total,
+          paymentStatus: "pending",
+          orderStatus: "received",
+        },
+        idempotencyKey,
+      );
+    } catch (txErr) {
+      // Handle concurrent duplicate requests racing past the fast pre-check
+      if (idempotencyKey) {
+        const existing = await idempotencyModel.findOne({
           key: idempotencyKey,
           userId,
-          status: "processing",
         });
-      } catch (lockErr) {
-        if ((lockErr as { code?: number })?.code === 11000) {
-          const existing = await idempotencyModel.findOne({
-            key: idempotencyKey,
+        if (existing?.status === "completed" && existing.response) {
+          this.logger.info("Idempotent order replay served after tx race", {
             userId,
+            idempotencyKey,
           });
-          if (existing?.status === "completed" && existing.response) {
-            return res
-              .status(200)
-              .json({ success: true, order: existing.response });
-          }
+          return res.status(200).json({ success: true, order: existing.response });
+        }
+        if ((txErr as { code?: number })?.code === 11000) {
           return next(
             createHttpError(
               409,
@@ -376,51 +398,8 @@ export class OrderController {
             ),
           );
         }
-        return next(lockErr);
       }
-    }
-
-    let order;
-    try {
-      order = await this.orderService.create({
-        customerId: customer._id,
-        userId,
-        cart,
-        address: body.address.trim(),
-        comment:
-          typeof body.comment === "string" && body.comment.trim()
-            ? body.comment.trim()
-            : undefined,
-        paymentMode,
-        shippingMethod,
-        couponCode: normalizedCouponCode,
-        subtotal,
-        discountTotal,
-        deliveryCharges,
-        taxes,
-        total,
-        paymentStatus: "pending",
-        orderStatus: "received",
-      });
-
-      if (idempotencyKey) {
-        await idempotencyModel.updateOne(
-          { key: idempotencyKey, userId },
-          {
-            $set: {
-              status: "completed",
-              response: order.toObject() as unknown as Record<string, unknown>,
-            },
-          },
-        );
-      }
-    } catch (createErr) {
-      if (idempotencyKey) {
-        await idempotencyModel
-          .deleteOne({ key: idempotencyKey, userId, status: "processing" })
-          .catch(() => {});
-      }
-      return next(createErr);
+      return next(txErr);
     }
 
     await this.publishOrderEvent(

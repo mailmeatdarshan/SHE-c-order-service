@@ -1,3 +1,5 @@
+import mongoose from "mongoose";
+import idempotencyModel from "../idempotency/idempotencyModel";
 import orderModel from "./orderModel";
 import { CreateOrderData, OrderStatus } from "./orderTypes";
 
@@ -5,6 +7,47 @@ export class OrderService {
   /** Create and persist a new order document. */
   async create(orderData: CreateOrderData) {
     return await orderModel.create(orderData);
+  }
+
+  /**
+   * Atomically persist an order and its idempotency record inside a MongoDB ACID transaction.
+   * If any write fails, all changes roll back cleanly so partial state is never saved.
+   */
+  async createWithTransaction(
+    orderData: CreateOrderData,
+    idempotencyKey?: string | null,
+  ) {
+    const session = await mongoose.startSession();
+    session.startTransaction();
+
+    try {
+      const [createdOrder] = await orderModel.create([orderData], { session });
+
+      if (idempotencyKey) {
+        await idempotencyModel.create(
+          [
+            {
+              key: idempotencyKey,
+              userId: orderData.userId,
+              status: "completed",
+              response:
+                createdOrder.toObject() as unknown as Record<string, unknown>,
+            },
+          ],
+          { session },
+        );
+      }
+
+      await session.commitTransaction();
+      return createdOrder;
+    } catch (err) {
+      if (session.inTransaction()) {
+        await session.abortTransaction();
+      }
+      throw err;
+    } finally {
+      await session.endSession();
+    }
   }
 
   /** Fetch all orders belonging to a specific user ID, newest first. */

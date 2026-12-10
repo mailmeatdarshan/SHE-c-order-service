@@ -51,6 +51,8 @@ export interface Order {
   taxes: number;
   total: number;
   paymentStatus: PaymentStatus;
+  paymentId?: string | null;
+  paymentTransactionId?: string | null;
   orderStatus: OrderStatus;
   createdAt: Date;
   updatedAt: Date;
@@ -71,11 +73,14 @@ export interface CreateOrderData {
   taxes: number;
   total: number;
   paymentStatus: PaymentStatus;
+  paymentId?: string | null;
+  paymentTransactionId?: string | null;
   orderStatus: OrderStatus;
 }
 
 export enum OrderEvents {
   ORDER_CREATE = "ORDER_CREATE",
   ORDER_STATUS_UPDATE = "ORDER_STATUS_UPDATE",
+  PAYMENT_STATUS_UPDATE = "PAYMENT_STATUS_UPDATE",
 }
 

@@ -10,6 +10,7 @@ import { ProductCacheService } from "../productCache/productCacheService";
 import { asyncWrapper } from "../utils";
 import { OrderController } from "./orderController";
 import { OrderService } from "./orderService";
+import { RazorpayGW } from "../payment/razorpay";
 
 const router = express.Router();
 
@@ -18,6 +19,7 @@ const customerService = new CustomerService();
 const couponService = new CouponService();
 const productCacheService = new ProductCacheService();
 const broker = createMessageBroker();
+const paymentGw = new RazorpayGW();
 
 const orderController = new OrderController(
   orderService,
@@ -26,9 +28,15 @@ const orderController = new OrderController(
   productCacheService,
   broker,
   logger,
+  paymentGw,
 );
 
 router.post("/", authenticate, asyncWrapper(orderController.create));
+router.post(
+  "/verify-payment",
+  authenticate,
+  asyncWrapper(orderController.verifyPayment),
+);
 router.get(
   "/",
   authenticate,

@@ -24,6 +24,7 @@ import {
   SHIPPING_METHODS,
   ShippingMethod,
 } from "./orderTypes";
+import { PaymentGW, PaymentSession } from "../payment/paymentTypes";
 
 type RawOrderItem = {
   productId?: unknown;
@@ -163,9 +164,9 @@ export class OrderController {
     private productCacheService: ProductCacheService,
     private broker: MessageBroker,
     private logger: Logger,
+    private paymentGw: PaymentGW
   ) {}
 
-  /** Publish order lifecycle events to Kafka keyed by order ID for strict partition ordering. */
   private async publishOrderEvent(
     eventType: OrderEvents,
     orderObj: Record<string, unknown>,
@@ -213,9 +214,17 @@ export class OrderController {
             userId,
             idempotencyKey,
           });
-          return res
-            .status(200)
-            .json({ success: true, order: existingRecord.response });
+          const saved = existingRecord.response as {
+            order?: Record<string, unknown>;
+            paymentUrl?: string | null;
+            paymentSession?: PaymentSession | null;
+          };
+          return res.status(200).json({
+            success: true,
+            order: saved.order ?? existingRecord.response,
+            paymentUrl: saved.paymentUrl ?? null,
+            paymentSession: saved.paymentSession ?? null,
+          });
         }
         return next(
           createHttpError(
@@ -377,7 +386,6 @@ export class OrderController {
         idempotencyKey,
       );
     } catch (txErr) {
-      // Handle concurrent duplicate requests racing past the fast pre-check
       if (idempotencyKey) {
         const existing = await idempotencyModel.findOne({
           key: idempotencyKey,
@@ -388,7 +396,17 @@ export class OrderController {
             userId,
             idempotencyKey,
           });
-          return res.status(200).json({ success: true, order: existing.response });
+          const saved = existing.response as {
+            order?: Record<string, unknown>;
+            paymentUrl?: string | null;
+            paymentSession?: PaymentSession | null;
+          };
+          return res.status(200).json({
+            success: true,
+            order: saved.order ?? existing.response,
+            paymentUrl: saved.paymentUrl ?? null,
+            paymentSession: saved.paymentSession ?? null,
+          });
         }
         if ((txErr as { code?: number })?.code === 11000) {
           return next(
@@ -402,20 +420,238 @@ export class OrderController {
       return next(txErr);
     }
 
+    let finalOrder = order;
+    let paymentUrl: string | null = null;
+    let paymentSession: PaymentSession | null = null;
+
+    if (paymentMode !== "cod") {
+      try {
+        const session = await this.paymentGw.createSession({
+          amount: total,
+          orderId: String(order._id),
+          currency: "INR",
+          idempotencyKey: idempotencyKey ?? undefined,
+        });
+
+        paymentSession = session;
+        paymentUrl = session.paymentUrl ?? null;
+        const updated = await this.orderService.updatePaymentId(
+          String(order._id),
+          session.id,
+        );
+        if (updated) {
+          finalOrder = updated;
+        }
+
+        if (idempotencyKey) {
+          await idempotencyModel.updateOne(
+            { key: idempotencyKey, userId },
+            {
+              $set: {
+                response: {
+                  order: finalOrder.toObject(),
+                  paymentUrl,
+                  paymentSession,
+                },
+              },
+            },
+          );
+        }
+
+        this.logger.info("Payment session attached to order", {
+          orderId: finalOrder._id,
+          paymentId: session.id,
+          paymentMode,
+          userId,
+        });
+      } catch (gwErr) {
+        const errMsg =
+          gwErr instanceof Error
+            ? gwErr.message
+            : "Payment gateway session creation failed";
+
+        this.logger.error("Payment processing failed for order", {
+          orderId: order._id,
+          paymentMode,
+          userId,
+          error: errMsg,
+        });
+
+        await this.orderService
+          .updatePaymentStatus(String(order._id), "failed")
+          .catch(() => {});
+
+        if (idempotencyKey) {
+          await idempotencyModel
+            .deleteOne({ key: idempotencyKey, userId })
+            .catch(() => {});
+        }
+
+        if (createHttpError.isHttpError(gwErr)) {
+          return next(gwErr);
+        }
+        return next(createHttpError(502, errMsg));
+      }
+    } else if (idempotencyKey) {
+      await idempotencyModel
+        .updateOne(
+          { key: idempotencyKey, userId },
+          {
+            $set: {
+              response: {
+                order: finalOrder.toObject(),
+                paymentUrl: null,
+                paymentSession: null,
+              },
+            },
+          },
+        )
+        .catch(() => {});
+    }
+
     await this.publishOrderEvent(
       OrderEvents.ORDER_CREATE,
-      order.toObject() as unknown as Record<string, unknown>,
+      finalOrder.toObject() as unknown as Record<string, unknown>,
       customer.toObject(),
     );
 
     this.logger.info("Order created", {
-      orderId: order._id,
+      orderId: finalOrder._id,
       customerId: customer._id,
       userId,
-      total: order.total,
+      paymentMode,
+      paymentId: finalOrder.paymentId ?? null,
+      total: finalOrder.total,
     });
 
-    return res.status(201).json({ success: true, order });
+    return res.status(201).json({
+      success: true,
+      order: finalOrder,
+      paymentUrl,
+      paymentSession,
+    });
+  };
+
+  /** Payment process */
+  verifyPayment = async (req: Request, res: Response, next: NextFunction) => {
+    const userId = req.auth?.sub;
+    if (!userId) {
+      return next(createHttpError(401, "Unauthorized"));
+    }
+
+    const body = (req.body || {}) as {
+      orderId?: unknown;
+      razorpayOrderId?: unknown;
+      razorpayPaymentId?: unknown;
+      razorpaySignature?: unknown;
+    };
+
+    const orderId =
+      typeof body.orderId === "string" ? body.orderId.trim() : "";
+    const razorpayOrderId =
+      typeof body.razorpayOrderId === "string"
+        ? body.razorpayOrderId.trim()
+        : "";
+    const razorpayPaymentId =
+      typeof body.razorpayPaymentId === "string"
+        ? body.razorpayPaymentId.trim()
+        : "";
+    const razorpaySignature =
+      typeof body.razorpaySignature === "string"
+        ? body.razorpaySignature.trim()
+        : "";
+
+    if (
+      !mongoose.isValidObjectId(orderId) ||
+      !razorpayOrderId ||
+      !razorpayPaymentId ||
+      !razorpaySignature
+    ) {
+      return next(
+        createHttpError(
+          400,
+          "orderId, razorpayOrderId, razorpayPaymentId, and razorpaySignature are required",
+        ),
+      );
+    }
+
+    const existingOrder = await this.orderService.getById(orderId);
+    if (!existingOrder) {
+      return next(createHttpError(404, "Order not found"));
+    }
+
+    if (existingOrder.userId !== userId) {
+      return next(createHttpError(403, "Operation not permitted"));
+    }
+
+    if (existingOrder.paymentId !== razorpayOrderId) {
+      this.logger.warn("Razorpay order ID mismatch during verification", {
+        orderId,
+        expectedPaymentId: existingOrder.paymentId,
+        providedRazorpayOrderId: razorpayOrderId,
+        userId,
+      });
+      return next(createHttpError(400, "Order payment reference mismatch"));
+    }
+
+    if (existingOrder.paymentStatus === "paid") {
+      return res.status(200).json({ success: true, order: existingOrder });
+    }
+
+    if (!this.paymentGw.verifyPayment) {
+      return next(
+        createHttpError(
+          501,
+          "Configured payment gateway does not support signature verification",
+        ),
+      );
+    }
+
+    try {
+      await this.paymentGw.verifyPayment({
+        razorpayOrderId,
+        razorpayPaymentId,
+        razorpaySignature,
+        expectedAmountInInr: existingOrder.total,
+      });
+    } catch (verifyErr) {
+      this.logger.error("Payment signature/amount verification failed", {
+        orderId,
+        razorpayOrderId,
+        razorpayPaymentId,
+        userId,
+        error:
+          verifyErr instanceof Error ? verifyErr.message : String(verifyErr),
+      });
+      if (createHttpError.isHttpError(verifyErr)) {
+        return next(verifyErr);
+      }
+      return next(createHttpError(400, "Payment verification failed"));
+    }
+
+    const updatedOrder = await this.orderService.markOrderPaid(
+      orderId,
+      razorpayPaymentId,
+    );
+    if (!updatedOrder) {
+      return next(createHttpError(404, "Order not found"));
+    }
+
+    const customer = await this.customerService.getByUserId(userId);
+    await this.publishOrderEvent(
+      OrderEvents.PAYMENT_STATUS_UPDATE,
+      updatedOrder.toObject() as unknown as Record<string, unknown>,
+      customer ? customer.toObject() : updatedOrder.customerId,
+    );
+
+    this.logger.info("Order payment verified and marked paid", {
+      orderId: updatedOrder._id,
+      razorpayOrderId,
+      razorpayPaymentId,
+      userId,
+    });
+
+    return res.status(200).json({ success: true, order: updatedOrder });
   };
 
   getAll = async (req: Request, res: Response, next: NextFunction) => {

@@ -74,6 +74,16 @@ const orderSchema = new mongoose.Schema<Order>(
       enum: PAYMENT_STATUSES,
       default: "pending",
     },
+    paymentId: {
+      type: String,
+      required: false,
+      default: null,
+    },
+    paymentTransactionId: {
+      type: String,
+      required: false,
+      default: null,
+    },
     orderStatus: {
       type: String,
       enum: ORDER_STATUSES,

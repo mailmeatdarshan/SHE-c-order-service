@@ -72,6 +72,10 @@ export class OrderService {
       .exec();
   }
 
+  async getByPaymentId(paymentId: string) {
+    return await orderModel.findOne({ paymentId });
+  }
+
   async updateStatus(orderId: string, orderStatus: OrderStatus) {
     return await orderModel.findByIdAndUpdate(
       orderId,
@@ -117,6 +121,51 @@ export class OrderService {
           },
         },
       ],
+      { new: true },
+    );
+  }
+
+  /**
+   * Atomically mark an unpaid order as paid once. Returns null if the order was
+   * already paid (prevents duplicate Kafka PAYMENT_STATUS_UPDATE emissions when
+   * client verify-payment and Razorpay webhook race concurrently).
+   */
+  async markOrderPaidIfUnpaid(orderId: string, paymentTransactionId: string) {
+    return await orderModel.findOneAndUpdate(
+      { _id: orderId, paymentStatus: { $ne: "paid" } },
+      [
+        {
+          $set: {
+            paymentStatus: "paid",
+            paymentTransactionId,
+            orderStatus: {
+              $cond: [
+                { $eq: ["$orderStatus", "received"] },
+                "confirmed",
+                "$orderStatus",
+              ],
+            },
+          },
+        },
+      ],
+      { new: true },
+    );
+  }
+
+  /**
+   * Atomically mark a pending order as failed; never overwrites an already-paid order.
+   */
+  async markOrderFailedIfPending(
+    orderId: string,
+    paymentTransactionId?: string,
+  ) {
+    const update: Record<string, unknown> = { paymentStatus: "failed" };
+    if (paymentTransactionId) {
+      update.paymentTransactionId = paymentTransactionId;
+    }
+    return await orderModel.findOneAndUpdate(
+      { _id: orderId, paymentStatus: "pending" },
+      { $set: update },
       { new: true },
     );
   }

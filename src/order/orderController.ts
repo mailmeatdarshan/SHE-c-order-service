@@ -1,5 +1,4 @@
 import { NextFunction, Response } from "express";
-import config from "config";
 import { Request } from "express-jwt";
 import createHttpError from "http-errors";
 import mongoose from "mongoose";
@@ -13,6 +12,7 @@ import {
   resolveUnitPriceFromConfig,
 } from "../productCache/productCacheService";
 import { MessageBroker } from "../types/broker";
+import { publishOrderEventSafe } from "./orderEventPublisher";
 import { OrderService } from "./orderService";
 import {
   ORDER_STATUSES,
@@ -167,23 +167,18 @@ export class OrderController {
     private paymentGw: PaymentGW
   ) {}
 
+  /** Publish order lifecycle events to Kafka keyed by order ID for strict partition ordering. */
   private async publishOrderEvent(
     eventType: OrderEvents,
     orderObj: Record<string, unknown>,
     customer: unknown,
   ) {
-    const orderTopic = config.has("kafka.orderTopic")
-      ? config.get<string>("kafka.orderTopic")
-      : "order";
-    const orderId = String(orderObj._id ?? "");
-
-    await this.broker.sendMessage(
-      orderTopic,
-      JSON.stringify({
-        event_type: eventType,
-        data: { ...orderObj, customerId: customer },
-      }),
-      orderId || undefined,
+    await publishOrderEventSafe(
+      this.broker,
+      this.logger,
+      eventType,
+      orderObj,
+      customer,
     );
   }
 
@@ -629,12 +624,19 @@ export class OrderController {
       return next(createHttpError(400, "Payment verification failed"));
     }
 
-    const updatedOrder = await this.orderService.markOrderPaid(
+    const updatedOrder = await this.orderService.markOrderPaidIfUnpaid(
       orderId,
       razorpayPaymentId,
     );
     if (!updatedOrder) {
-      return next(createHttpError(404, "Order not found"));
+      const concurrentOrder = await this.orderService.getById(orderId);
+      if (!concurrentOrder) {
+        return next(createHttpError(404, "Order not found"));
+      }
+      if (concurrentOrder.paymentStatus === "paid") {
+        return res.status(200).json({ success: true, order: concurrentOrder });
+      }
+      return next(createHttpError(409, "Unable to mark order as paid"));
     }
 
     const customer = await this.customerService.getByUserId(userId);

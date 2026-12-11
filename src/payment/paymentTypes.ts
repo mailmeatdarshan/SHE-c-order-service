@@ -35,6 +35,12 @@ export interface VerifyPaymentInput {
   expectedAmountInInr: number;
 }
 
+export interface VerifyCapturedPaymentInput {
+  razorpayOrderId: string;
+  razorpayPaymentId?: string;
+  expectedAmountInInr: number;
+}
+
 export interface VerifiedPaymentResult {
   verified: boolean;
   paymentId: string;
@@ -45,4 +51,11 @@ export interface PaymentGW {
   createSession: (options: PaymentOptions) => Promise<PaymentSession>;
   getSession: (id: string) => Promise<VerifiedSession | null>;
   verifyPayment?: (input: VerifyPaymentInput) => Promise<VerifiedPaymentResult>;
+  verifyWebhookSignature?: (
+    rawBody: Buffer | string,
+    signature: string,
+  ) => boolean;
+  verifyCapturedWebhookPayment?: (
+    input: VerifyCapturedPaymentInput,
+  ) => Promise<VerifiedPaymentResult>;
 }

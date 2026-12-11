@@ -1,6 +1,7 @@
 import express from "express";
 import { Roles } from "../common/constants";
 import { createMessageBroker } from "../common/factories/brokerFactory";
+import { createPaymentGateway } from "../common/factories/paymentFactory";
 import authenticate from "../common/middleware/authenticate";
 import { canAccess } from "../common/middleware/canAccess";
 import logger from "../config/logger";
@@ -10,7 +11,6 @@ import { ProductCacheService } from "../productCache/productCacheService";
 import { asyncWrapper } from "../utils";
 import { OrderController } from "./orderController";
 import { OrderService } from "./orderService";
-import { RazorpayGW } from "../payment/razorpay";
 
 const router = express.Router();
 
@@ -19,7 +19,7 @@ const customerService = new CustomerService();
 const couponService = new CouponService();
 const productCacheService = new ProductCacheService();
 const broker = createMessageBroker();
-const paymentGw = new RazorpayGW();
+const paymentGw = createPaymentGateway();
 
 const orderController = new OrderController(
   orderService,

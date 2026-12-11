@@ -10,22 +10,22 @@ import {
   PaymentSession,
   VerifiedPaymentResult,
   VerifiedSession,
+  VerifyCapturedPaymentInput,
   VerifyPaymentInput,
 } from "./paymentTypes";
 
-export function verifyRazorpaySignature(
-  razorpayOrderId: string,
-  razorpayPaymentId: string,
-  razorpaySignature: string,
-  keySecret: string,
+function timingSafeHmacSha256Hex(
+  payload: string | Buffer,
+  secret: string,
+  providedSignature: string,
 ): boolean {
   const expectedHex = crypto
-    .createHmac("sha256", keySecret)
-    .update(`${razorpayOrderId}|${razorpayPaymentId}`)
+    .createHmac("sha256", secret)
+    .update(payload)
     .digest("hex");
 
   const expectedBuf = Buffer.from(expectedHex, "utf8");
-  const providedBuf = Buffer.from(razorpaySignature.trim(), "utf8");
+  const providedBuf = Buffer.from(providedSignature.trim(), "utf8");
 
   if (expectedBuf.length !== providedBuf.length) {
     return false;
@@ -34,10 +34,34 @@ export function verifyRazorpaySignature(
   return crypto.timingSafeEqual(expectedBuf, providedBuf);
 }
 
+/** Verify a Razorpay Checkout signature using constant-time comparison. */
+export function verifyRazorpaySignature(
+  razorpayOrderId: string,
+  razorpayPaymentId: string,
+  razorpaySignature: string,
+  keySecret: string,
+): boolean {
+  return timingSafeHmacSha256Hex(
+    `${razorpayOrderId}|${razorpayPaymentId}`,
+    keySecret,
+    razorpaySignature,
+  );
+}
+
+/** Verify a Razorpay webhook X-Razorpay-Signature against the raw request body. */
+export function verifyRazorpayWebhookSignature(
+  rawBody: Buffer | string,
+  signature: string,
+  webhookSecret: string,
+): boolean {
+  return timingSafeHmacSha256Hex(rawBody, webhookSecret, signature);
+}
+
 export class RazorpayGW implements PaymentGW {
   private client: Razorpay | null = null;
   private cachedKeyId: string | null = null;
   private cachedKeySecret: string | null = null;
+  private cachedWebhookSecret: string | null = null;
 
   private getCredentials(): { keyId: string; keySecret: string } {
     if (!this.cachedKeyId || !this.cachedKeySecret) {
@@ -70,6 +94,30 @@ export class RazorpayGW implements PaymentGW {
       keyId: this.cachedKeyId,
       keySecret: this.cachedKeySecret,
     };
+  }
+
+  private getWebhookSecret(): string {
+    if (!this.cachedWebhookSecret) {
+      const cfgWebhookSecret = config.has("razorpay.webhookSecret")
+        ? config.get<string | null>("razorpay.webhookSecret")
+        : null;
+      const webhookSecret = (
+        process.env.RAZORPAY_WEBHOOK_SECRET ||
+        cfgWebhookSecret ||
+        ""
+      ).trim();
+
+      if (!webhookSecret) {
+        throw createHttpError(
+          503,
+          "Razorpay webhook secret is not configured (missing razorpay.webhookSecret)",
+        );
+      }
+
+      this.cachedWebhookSecret = webhookSecret;
+    }
+
+    return this.cachedWebhookSecret;
   }
 
   private getClient(): Razorpay {
@@ -170,29 +218,17 @@ export class RazorpayGW implements PaymentGW {
     }
   }
 
-  async verifyPayment({
-    razorpayOrderId,
-    razorpayPaymentId,
-    razorpaySignature,
-    expectedAmountInInr,
-  }: VerifyPaymentInput): Promise<VerifiedPaymentResult> {
-    const { keySecret } = this.getCredentials();
+  verifyWebhookSignature(rawBody: Buffer | string, signature: string): boolean {
+    const webhookSecret = this.getWebhookSecret();
+    return verifyRazorpayWebhookSignature(rawBody, signature, webhookSecret);
+  }
 
-    const isSignatureValid = verifyRazorpaySignature(
-      razorpayOrderId,
-      razorpayPaymentId,
-      razorpaySignature,
-      keySecret,
-    );
-
-    if (!isSignatureValid) {
-      logger.warn("Invalid Razorpay payment signature detected", {
-        razorpayOrderId,
-        razorpayPaymentId,
-      });
-      throw createHttpError(400, "Invalid payment signature");
-    }
-
+  /** Fetch and validate a Razorpay payment entity against the expected order ID and INR amount. */
+  private async fetchAndValidatePayment(
+    razorpayOrderId: string,
+    razorpayPaymentId: string,
+    expectedAmountInInr: number,
+  ): Promise<VerifiedPaymentResult> {
     const razorpay = this.getClient();
     let payment;
     try {
@@ -234,6 +270,70 @@ export class RazorpayGW implements PaymentGW {
       verified: true,
       paymentId: payment.id,
       status: payment.status,
+    };
+  }
+
+  async verifyPayment({
+    razorpayOrderId,
+    razorpayPaymentId,
+    razorpaySignature,
+    expectedAmountInInr,
+  }: VerifyPaymentInput): Promise<VerifiedPaymentResult> {
+    const { keySecret } = this.getCredentials();
+
+    const isSignatureValid = verifyRazorpaySignature(
+      razorpayOrderId,
+      razorpayPaymentId,
+      razorpaySignature,
+      keySecret,
+    );
+
+    if (!isSignatureValid) {
+      logger.warn("Invalid Razorpay payment signature detected", {
+        razorpayOrderId,
+        razorpayPaymentId,
+      });
+      throw createHttpError(400, "Invalid payment signature");
+    }
+
+    return this.fetchAndValidatePayment(
+      razorpayOrderId,
+      razorpayPaymentId,
+      expectedAmountInInr,
+    );
+  }
+
+  async verifyCapturedWebhookPayment({
+    razorpayOrderId,
+    razorpayPaymentId,
+    expectedAmountInInr,
+  }: VerifyCapturedPaymentInput): Promise<VerifiedPaymentResult> {
+    if (razorpayPaymentId) {
+      return this.fetchAndValidatePayment(
+        razorpayOrderId,
+        razorpayPaymentId,
+        expectedAmountInInr,
+      );
+    }
+
+    const session = await this.getSession(razorpayOrderId);
+    const expectedPaise = Math.round(expectedAmountInInr * 100);
+    if (
+      !session ||
+      session.paymentStatus !== "paid" ||
+      Number(session.amount) !== expectedPaise ||
+      String(session.currency).toUpperCase() !== "INR"
+    ) {
+      throw createHttpError(
+        400,
+        "Razorpay order does not match expected paid status or amount",
+      );
+    }
+
+    return {
+      verified: true,
+      paymentId: session.id,
+      status: "paid",
     };
   }
 }

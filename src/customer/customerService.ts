@@ -6,6 +6,10 @@ export class CustomerService {
     return await customerModel.findOne({ userId });
   }
 
+  async getById(customerId: string) {
+    return await customerModel.findById(customerId);
+  }
+
   async create(customerData: CreateCustomerData) {
     return await customerModel.create(customerData);
   }

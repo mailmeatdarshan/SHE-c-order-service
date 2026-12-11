@@ -45,8 +45,29 @@ export class OrderService {
     }
   }
 
-  async getByUserId(userId: string) {
-    return await orderModel.find({ userId }).sort({ createdAt: -1 });
+  async getByUserId(
+    userId: string,
+    options?: {
+      page?: number;
+      limit?: number;
+      projection?: Record<string, 1>;
+    },
+  ) {
+    const page = options?.page ?? 1;
+    const limit = options?.limit ?? 20;
+    const skip = (page - 1) * limit;
+
+    const [orders, total] = await Promise.all([
+      orderModel
+        .find({ userId }, options?.projection)
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .exec(),
+      orderModel.countDocuments({ userId }),
+    ]);
+
+    return { orders, total, page, limit };
   }
 
   async getAll({ page, limit }: { page: number; limit: number }) {

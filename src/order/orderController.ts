@@ -70,9 +70,26 @@ const ALLOWED_ORDER_PROJECTION_FIELDS = new Set([
   "shippingMethod",
   "orderStatus",
   "paymentStatus",
+  "paymentId",
+  "paymentTransactionId",
   "createdAt",
   "updatedAt",
 ]);
+
+function parsePaginationQuery(query: { page?: unknown; limit?: unknown }): {
+  page: number;
+  limit: number;
+} {
+  const parsedPage = Number(query.page);
+  const parsedLimit = Number(query.limit);
+  return {
+    page: Number.isInteger(parsedPage) && parsedPage > 0 ? parsedPage : 1,
+    limit:
+      Number.isInteger(parsedLimit) && parsedLimit > 0
+        ? Math.min(parsedLimit, 100)
+        : 20,
+  };
+}
 
 function buildOrderProjection(
   rawFields: unknown,
@@ -662,14 +679,7 @@ export class OrderController {
       return next(createHttpError(403, "You don't have enough permissions"));
     }
 
-    const parsedPage = Number(req.query.page);
-    const parsedLimit = Number(req.query.limit);
-    const page =
-      Number.isInteger(parsedPage) && parsedPage > 0 ? parsedPage : 1;
-    const limit =
-      Number.isInteger(parsedLimit) && parsedLimit > 0
-        ? Math.min(parsedLimit, 100)
-        : 20;
+    const { page, limit } = parsePaginationQuery(req.query);
 
     const result = await this.orderService.getAll({ page, limit });
     this.logger.info("Orders list fetched", {
@@ -687,13 +697,23 @@ export class OrderController {
       return next(createHttpError(401, "Unauthorized"));
     }
 
-    const orders = await this.orderService.getByUserId(req.auth.sub);
+    const { page, limit } = parsePaginationQuery(req.query);
+    const projection = buildOrderProjection(req.query.fields);
+
+    const result = await this.orderService.getByUserId(req.auth.sub, {
+      page,
+      limit,
+      projection,
+    });
     this.logger.info("Customer orders fetched", {
       userId: req.auth.sub,
-      count: orders.length,
+      page,
+      limit,
+      count: result.orders.length,
+      total: result.total,
     });
 
-    return res.status(200).json({ success: true, orders });
+    return res.status(200).json({ success: true, ...result });
   };
 
   getSingle = async (req: Request, res: Response, next: NextFunction) => {

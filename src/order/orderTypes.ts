@@ -17,7 +17,7 @@ export type ShippingMethod = (typeof SHIPPING_METHODS)[number];
 export const ORDER_STATUSES = [
   "received",
   "confirmed",
-  "preparing",
+  "prepared",
   "out_for_delivery",
   "delivered",
   "cancelled",

@@ -20,7 +20,9 @@ import {
   OrderItem,
   OrderStatus,
   PAYMENT_MODES,
+  PAYMENT_STATUSES,
   PaymentMode,
+  PaymentStatus,
   SHIPPING_METHODS,
   ShippingMethod,
 } from "./orderTypes";
@@ -681,11 +683,52 @@ export class OrderController {
 
     const { page, limit } = parsePaginationQuery(req.query);
 
-    const result = await this.orderService.getAll({ page, limit });
+    let orderStatus: OrderStatus | undefined;
+    if (
+      typeof req.query.orderStatus === "string" &&
+      req.query.orderStatus.trim()
+    ) {
+      const candidate = req.query.orderStatus.trim() as OrderStatus;
+      if (!ORDER_STATUSES.includes(candidate)) {
+        return next(
+          createHttpError(
+            400,
+            `Invalid orderStatus filter. Allowed: ${ORDER_STATUSES.join(", ")}`,
+          ),
+        );
+      }
+      orderStatus = candidate;
+    }
+
+    let paymentStatus: PaymentStatus | undefined;
+    if (
+      typeof req.query.paymentStatus === "string" &&
+      req.query.paymentStatus.trim()
+    ) {
+      const candidate = req.query.paymentStatus.trim() as PaymentStatus;
+      if (!PAYMENT_STATUSES.includes(candidate)) {
+        return next(
+          createHttpError(
+            400,
+            `Invalid paymentStatus filter. Allowed: ${PAYMENT_STATUSES.join(", ")}`,
+          ),
+        );
+      }
+      paymentStatus = candidate;
+    }
+
+    const result = await this.orderService.getAll({
+      page,
+      limit,
+      orderStatus,
+      paymentStatus,
+    });
     this.logger.info("Orders list fetched", {
       role,
       page,
       limit,
+      orderStatus,
+      paymentStatus,
       total: result.total,
     });
 

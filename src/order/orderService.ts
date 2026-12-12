@@ -70,17 +70,35 @@ export class OrderService {
     return { orders, total, page, limit };
   }
 
-  async getAll({ page, limit }: { page: number; limit: number }) {
+  async getAll({
+    page,
+    limit,
+    orderStatus,
+    paymentStatus,
+  }: {
+    page: number;
+    limit: number;
+    orderStatus?: OrderStatus;
+    paymentStatus?: "pending" | "paid" | "failed";
+  }) {
     const skip = (page - 1) * limit;
+    const filter: Record<string, unknown> = {};
+    if (orderStatus) {
+      filter.orderStatus = orderStatus;
+    }
+    if (paymentStatus) {
+      filter.paymentStatus = paymentStatus;
+    }
+
     const [orders, total] = await Promise.all([
       orderModel
-        .find()
+        .find(filter)
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limit)
-        .populate("customerId")
+        .populate("customerId", "firstName lastName email")
         .exec(),
-      orderModel.countDocuments(),
+      orderModel.countDocuments(filter),
     ]);
 
     return { orders, total, page, limit };

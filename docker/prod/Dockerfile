@@ -1,30 +1,21 @@
 # syntax=docker/dockerfile:1
 
-ARG NODE_VERSION=21.7.1
+ARG NODE_VERSION=22
 
-FROM node:${NODE_VERSION}-alpine as builder
-
+FROM node:${NODE_VERSION}-alpine AS builder
 
 WORKDIR /home/node/app
-
 
 RUN --mount=type=bind,source=package.json,target=package.json \
     --mount=type=bind,source=package-lock.json,target=package-lock.json \
     --mount=type=cache,target=/root/.npm \
     npm ci
 
-
 COPY . .
-
 
 RUN npm run build
 
-
-FROM node:${NODE_VERSION}-alpine as runner
-
-USER node
-
-RUN mkdir -p /home/node/app
+FROM node:${NODE_VERSION}-alpine AS runner
 
 WORKDIR /home/node/app
 
@@ -35,11 +26,12 @@ RUN --mount=type=bind,source=package.json,target=package.json \
     --mount=type=cache,target=/root/.npm \
     npm ci --omit=dev --ignore-scripts
 
-
 COPY --from=builder --chown=node:node /home/node/app/dist ./
 
-EXPOSE 5501
+RUN chown -R node:node /home/node/app
 
+USER node
 
+EXPOSE 5003
 
 CMD ["node", "server.js"]

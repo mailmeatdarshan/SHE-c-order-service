@@ -7,6 +7,7 @@ import customerRouter from "./customer/customerRouter";
 import couponRouter from "./coupon/couponRouter";
 import orderRouter from "./order/orderRouter";
 import paymentRouter from "./payment/paymentRouter";
+import contactRouter from "./contact/contactRouter";
 import { WebhookRequest } from "./payment/paymentController";
 
 const app = express();
@@ -49,6 +50,7 @@ app.use("/customer", customerRouter);
 app.use("/coupons", couponRouter);
 app.use("/orders", orderRouter);
 app.use("/payments", paymentRouter);
+app.use("/contact", contactRouter);
 
 app.use(globalErrorHandler);
 

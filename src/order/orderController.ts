@@ -675,6 +675,51 @@ export class OrderController {
     return res.status(200).json({ success: true, order: updatedOrder });
   };
 
+  cancelPending = async (req: Request, res: Response, next: NextFunction) => {
+    const userId = req.auth?.sub;
+    if (!userId) {
+      return next(createHttpError(401, "Unauthorized"));
+    }
+
+    const { orderId } = req.params;
+    if (!mongoose.isValidObjectId(orderId)) {
+      return next(createHttpError(400, "Invalid order ID"));
+    }
+
+    const existingOrder = await this.orderService.getById(orderId);
+    if (!existingOrder) {
+      return next(createHttpError(404, "Order not found"));
+    }
+    if (existingOrder.userId !== userId) {
+      return next(createHttpError(403, "Operation not permitted"));
+    }
+
+    if (existingOrder.paymentStatus === "paid") {
+      return res.status(200).json({
+        success: true,
+        cancelled: false,
+        order: existingOrder,
+      });
+    }
+
+    const cancelledOrder = await this.orderService.cancelPendingOnlineOrder(
+      orderId,
+      userId,
+    );
+
+    this.logger.info("Pending online order cancelled", {
+      orderId,
+      userId,
+      cancelled: Boolean(cancelledOrder),
+    });
+
+    return res.status(200).json({
+      success: true,
+      cancelled: Boolean(cancelledOrder),
+      order: cancelledOrder ?? existingOrder,
+    });
+  };
+
   getAll = async (req: Request, res: Response, next: NextFunction) => {
     const role = req.auth?.role;
     if (role !== Roles.ADMIN && role !== Roles.MANAGER) {

@@ -37,6 +37,11 @@ router.post(
   authenticate,
   asyncWrapper(orderController.verifyPayment),
 );
+router.post(
+  "/:orderId/cancel-pending",
+  authenticate,
+  asyncWrapper(orderController.cancelPending),
+);
 router.get(
   "/",
   authenticate,

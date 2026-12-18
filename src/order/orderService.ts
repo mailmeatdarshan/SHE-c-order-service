@@ -3,6 +3,10 @@ import idempotencyModel from "../idempotency/idempotencyModel";
 import orderModel from "./orderModel";
 import { CreateOrderData, OrderStatus } from "./orderTypes";
 
+const CONFIRMED_ORDER_FILTER = {
+  $or: [{ paymentMode: "cod" }, { paymentStatus: "paid" }],
+};
+
 export class OrderService {
   async create(orderData: CreateOrderData) {
     return await orderModel.create(orderData);
@@ -57,14 +61,16 @@ export class OrderService {
     const limit = options?.limit ?? 20;
     const skip = (page - 1) * limit;
 
+    const query = { userId, ...CONFIRMED_ORDER_FILTER };
+
     const [orders, total] = await Promise.all([
       orderModel
-        .find({ userId }, options?.projection)
+        .find(query, options?.projection)
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limit)
         .exec(),
-      orderModel.countDocuments({ userId }),
+      orderModel.countDocuments(query),
     ]);
 
     return { orders, total, page, limit };
@@ -88,6 +94,8 @@ export class OrderService {
     }
     if (paymentStatus) {
       filter.paymentStatus = paymentStatus;
+    } else {
+      Object.assign(filter, CONFIRMED_ORDER_FILTER);
     }
 
     const [orders, total] = await Promise.all([
@@ -152,7 +160,7 @@ export class OrderService {
             paymentTransactionId,
             orderStatus: {
               $cond: [
-                { $eq: ["$orderStatus", "received"] },
+                { $in: ["$orderStatus", ["received", "cancelled"]] },
                 "confirmed",
                 "$orderStatus",
               ],
@@ -179,7 +187,7 @@ export class OrderService {
             paymentTransactionId,
             orderStatus: {
               $cond: [
-                { $eq: ["$orderStatus", "received"] },
+                { $in: ["$orderStatus", ["received", "cancelled"]] },
                 "confirmed",
                 "$orderStatus",
               ],
@@ -189,6 +197,37 @@ export class OrderService {
       ],
       { new: true },
     );
+  }
+
+  /**
+   * Atomically mark a pending online order as cancelled/failed when the user exits
+   * or fails checkout, and clear its idempotency lock so retries start fresh.
+   */
+  async cancelPendingOnlineOrder(orderId: string, userId: string) {
+    const cancelledOrder = await orderModel.findOneAndUpdate(
+      {
+        _id: orderId,
+        userId,
+        paymentMode: { $ne: "cod" },
+        paymentStatus: "pending",
+      },
+      { $set: { paymentStatus: "failed", orderStatus: "cancelled" } },
+      { new: true },
+    );
+
+    if (cancelledOrder) {
+      await idempotencyModel
+        .deleteMany({
+          userId,
+          $or: [
+            { "response._id": cancelledOrder._id },
+            { "response.order._id": cancelledOrder._id },
+          ],
+        })
+        .catch(() => {});
+    }
+
+    return cancelledOrder;
   }
 
   /**

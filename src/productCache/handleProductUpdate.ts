@@ -48,6 +48,22 @@ export async function handleProductUpdate(rawValue: string): Promise<void> {
     return;
   }
 
+  // Do not overwrite cache with an empty/unserialized priceConfiguration map
+  const groups = Object.values(priceConfiguration);
+  const baseGroup = groups.find((g) => g?.priceType === "base") ?? groups[0];
+  const hasOptions =
+    baseGroup?.availableOptions &&
+    Object.values(baseGroup.availableOptions).some(
+      (v) => typeof v === "number" && Number.isFinite(v) && v >= 0,
+    );
+  if (!hasOptions) {
+    logger.warn(
+      "Skipping product event with empty/invalid base price options",
+      { eventType, productId },
+    );
+    return;
+  }
+
   const updateFields: {
     priceConfiguration: ProductPriceConfiguration;
     name?: string;

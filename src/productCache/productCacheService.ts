@@ -108,8 +108,21 @@ export function resolveUnitPriceFromConfig(
   return { error: "Pack size is required for multi-variant products" };
 }
 
+function hasUsableBasePriceOptions(
+  priceConfiguration?: ProductPriceConfiguration,
+): boolean {
+  const groups = Object.values(priceConfiguration ?? {});
+  if (groups.length === 0) return false;
+  const baseGroup = groups.find((grp) => grp.priceType === "base") ?? groups[0];
+  const opts = baseGroup?.availableOptions;
+  if (!opts || typeof opts !== "object") return false;
+  return Object.values(opts).some(
+    (val) => typeof val === "number" && Number.isFinite(val) && val >= 0,
+  );
+}
+
 export class ProductCacheService {
-  /** Load products from local cache, with read-through fallback to catalog-service on cache miss. */
+  /** Load products from local cache, with read-through fallback to catalog-service on miss or empty options. */
   async getProductsByIds(
     productIds: string[],
   ): Promise<Map<string, ProductCache>> {
@@ -120,7 +133,9 @@ export class ProductCacheService {
 
     const result = new Map<string, ProductCache>();
     for (const doc of cachedDocs) {
-      result.set(doc.productId, doc);
+      if (hasUsableBasePriceOptions(doc.priceConfiguration)) {
+        result.set(doc.productId, doc);
+      }
     }
 
     const missingIds = uniqueIds.filter((id) => !result.has(id));

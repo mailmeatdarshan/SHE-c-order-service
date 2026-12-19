@@ -3,12 +3,21 @@ import createHttpError from "http-errors";
 import mongoose from "mongoose";
 import { Logger } from "winston";
 import { CouponService } from "./couponService";
-import { CreateCouponData, UpdateCouponData } from "./couponTypes";
+import {
+  COUPON_TYPES,
+  CouponType,
+  CreateCouponData,
+  UpdateCouponData,
+} from "./couponTypes";
 
 type CouponBody = {
   title?: unknown;
   code?: unknown;
+  type?: unknown;
   discount?: unknown;
+  minOrderValue?: unknown;
+  isActive?: unknown;
+  showOnStorefront?: unknown;
   validUpto?: unknown;
   validupto?: unknown;
 };
@@ -24,7 +33,11 @@ function parseCouponFields(
     if (typeof body.title !== "string" || !body.title.trim()) {
       return { error: "Title must be a non-empty string" };
     }
-    data.title = body.title.trim();
+    const trimmed = body.title.trim();
+    if (trimmed.length > 120) {
+      return { error: "Title must be 120 characters or fewer" };
+    }
+    data.title = trimmed;
   } else if (requireAll) {
     return { error: "Title is required" };
   }
@@ -33,19 +46,78 @@ function parseCouponFields(
     if (typeof body.code !== "string" || !body.code.trim()) {
       return { error: "Code must be a non-empty string" };
     }
-    data.code = body.code.trim().toUpperCase();
+    const normalized = body.code.trim().toUpperCase();
+    if (!/^[A-Z0-9_-]{3,32}$/.test(normalized)) {
+      return {
+        error:
+          "Code must be 3–32 characters using letters, numbers, hyphens, or underscores",
+      };
+    }
+    data.code = normalized;
   } else if (requireAll) {
     return { error: "Code is required" };
   }
 
+  let resolvedType: CouponType | undefined;
+  if (body.type !== undefined) {
+    if (
+      typeof body.type !== "string" ||
+      !COUPON_TYPES.includes(body.type as CouponType)
+    ) {
+      return { error: "Type must be 'percentage' or 'free_shipping'" };
+    }
+    resolvedType = body.type as CouponType;
+    data.type = resolvedType;
+  } else if (requireAll) {
+    resolvedType = "percentage";
+    data.type = "percentage";
+  }
+
   if (body.discount !== undefined) {
     const discount = Number(body.discount);
-    if (!Number.isFinite(discount) || discount <= 0 || discount > 100) {
+    if (!Number.isFinite(discount) || discount < 0 || discount > 100) {
       return { error: "Discount must be a number between 0 and 100" };
     }
-    data.discount = discount;
+    if (resolvedType === "percentage" && discount <= 0) {
+      return {
+        error: "Percentage coupons require a discount greater than 0",
+      };
+    }
+    data.discount = resolvedType === "free_shipping" ? 0 : discount;
   } else if (requireAll) {
-    return { error: "Discount is required" };
+    if (resolvedType === "free_shipping") {
+      data.discount = 0;
+    } else {
+      return { error: "Discount is required" };
+    }
+  }
+
+  if (body.minOrderValue !== undefined) {
+    const minVal = Number(body.minOrderValue);
+    if (!Number.isFinite(minVal) || minVal < 0 || minVal > 10000000) {
+      return { error: "Minimum order value must be a valid non-negative amount" };
+    }
+    data.minOrderValue = Math.round(minVal);
+  } else if (requireAll) {
+    data.minOrderValue = 0;
+  }
+
+  if (body.isActive !== undefined) {
+    if (typeof body.isActive !== "boolean") {
+      return { error: "isActive must be a boolean" };
+    }
+    data.isActive = body.isActive;
+  } else if (requireAll) {
+    data.isActive = true;
+  }
+
+  if (body.showOnStorefront !== undefined) {
+    if (typeof body.showOnStorefront !== "boolean") {
+      return { error: "showOnStorefront must be a boolean" };
+    }
+    data.showOnStorefront = body.showOnStorefront;
+  } else if (requireAll) {
+    data.showOnStorefront = false;
   }
 
   const rawValidUpto =
@@ -97,6 +169,7 @@ export class CouponController {
       this.logger.info("Coupon created", {
         couponId: coupon._id,
         code: coupon.code,
+        type: coupon.type,
       });
 
       return res.status(201).json({ success: true, coupon });
@@ -143,6 +216,29 @@ export class CouponController {
     return res.status(200).json({ success: true, coupons });
   };
 
+  /** Public read-only endpoint returning only active storefront-approved offers. */
+  getPublicOffers = async (_req: Request, res: Response) => {
+    const offers = await this.couponService.getPublicStorefrontOffers();
+    const freeShippingThreshold =
+      await this.couponService.getActiveFreeShippingThreshold();
+
+    return res.status(200).json({
+      offers,
+      freeShippingThreshold,
+    });
+  };
+
+  /** Admin-only endpoint to idempotently insert default storefront offers (BULK30 & FREESHIP5000). */
+  seedDefaults = async (_req: Request, res: Response) => {
+    const result = await this.couponService.ensureDefaults(false);
+    const coupons = await this.couponService.getList();
+    return res.status(200).json({
+      success: true,
+      seeded: result.seeded,
+      coupons,
+    });
+  };
+
   delete = async (req: Request, res: Response, next: NextFunction) => {
     const couponId = req.params.id;
     if (!mongoose.isValidObjectId(couponId)) {
@@ -178,6 +274,10 @@ export class CouponController {
       return next(createHttpError(404, "Invalid coupon code"));
     }
 
+    if (coupon.isActive === false) {
+      return next(createHttpError(400, "Coupon code is currently inactive"));
+    }
+
     if (coupon.validUpto.getTime() < Date.now()) {
       return next(createHttpError(400, "Coupon code has expired"));
     }
@@ -191,7 +291,9 @@ export class CouponController {
       valid: true,
       code: coupon.code,
       title: coupon.title,
+      type: coupon.type ?? "percentage",
       discount: coupon.discount,
+      minOrderValue: coupon.minOrderValue ?? 0,
       validUpto: coupon.validUpto,
     });
   };

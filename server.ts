@@ -2,6 +2,7 @@ import app from "./src/app";
 import config from "config";
 import { createMessageBroker } from "./src/common/factories/brokerFactory";
 import connectDB from "./src/config/db";
+import { CouponService } from "./src/coupon/couponService";
 import logger from "./src/config/logger";
 import { MessageBroker } from "./src/types/broker";
 
@@ -11,6 +12,19 @@ const startServer = async () => {
 
   try {
     await connectDB();
+    try {
+      const couponService = new CouponService();
+      const seedResult = await couponService.ensureDefaults(true);
+      if (seedResult.seeded > 0) {
+        logger.info("Seeded default storefront coupons", {
+          count: seedResult.seeded,
+        });
+      }
+    } catch (seedErr) {
+      logger.warn("Skipped automatic coupon seeding", {
+        error: seedErr instanceof Error ? seedErr.message : String(seedErr),
+      });
+    }
 
     broker = createMessageBroker();
     await broker.connectProducer();

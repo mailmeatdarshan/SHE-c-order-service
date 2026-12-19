@@ -353,23 +353,48 @@ export class OrderController {
 
     let normalizedCouponCode: string | undefined;
     let couponDiscount = 0;
+    let grantsFreeShipping = false;
 
     if (typeof body.couponCode === "string" && body.couponCode.trim()) {
       const coupon = await this.couponService.getByCode(body.couponCode);
       if (!coupon) {
         return next(createHttpError(400, "Invalid coupon code"));
       }
+      if (coupon.isActive === false) {
+        return next(createHttpError(400, "Coupon code is currently inactive"));
+      }
       if (coupon.validUpto.getTime() < Date.now()) {
         return next(createHttpError(400, "Coupon code has expired"));
       }
+      const minOrderValue = Number(coupon.minOrderValue ?? 0);
+      if (minOrderValue > 0 && afterBulk < minOrderValue) {
+        return next(
+          createHttpError(
+            400,
+            `Order subtotal must be at least ₹${minOrderValue.toLocaleString("en-IN")} to use ${coupon.code}`,
+          ),
+        );
+      }
       normalizedCouponCode = coupon.code;
-      couponDiscount = Math.round((afterBulk * coupon.discount) / 100);
+      if (coupon.type === "free_shipping") {
+        grantsFreeShipping = true;
+      } else {
+        couponDiscount = Math.round((afterBulk * coupon.discount) / 100);
+      }
     }
 
     const discountTotal = Math.min(subtotal, bulkDiscount + couponDiscount);
     const afterDiscount = Math.max(0, subtotal - discountTotal);
+    const freeShippingThreshold =
+      await this.couponService.getActiveFreeShippingThreshold();
+    const meetsStorefrontFreeShipping =
+      freeShippingThreshold !== null && afterDiscount >= freeShippingThreshold;
     const deliveryCharges =
-      shippingMethod === "express" ? 499 : afterDiscount >= 5000 ? 0 : 250;
+      shippingMethod === "express"
+        ? 499
+        : grantsFreeShipping || meetsStorefrontFreeShipping
+          ? 0
+          : 250;
     const taxes = Math.round(afterDiscount * 0.18);
     const total = Math.max(0, afterDiscount + deliveryCharges + taxes);
 

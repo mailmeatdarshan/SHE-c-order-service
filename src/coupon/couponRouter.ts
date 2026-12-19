@@ -12,11 +12,21 @@ const router = express.Router();
 const couponService = new CouponService();
 const couponController = new CouponController(couponService, logger);
 
+// Public read-only storefront offers (never exposes private/inactive/expired codes)
+router.get("/public", asyncWrapper(couponController.getPublicOffers));
+
 router.post(
   "/",
   authenticate,
   canAccess([Roles.ADMIN]),
   asyncWrapper(couponController.create),
+);
+
+router.post(
+  "/seed-defaults",
+  authenticate,
+  canAccess([Roles.ADMIN]),
+  asyncWrapper(couponController.seedDefaults),
 );
 
 router.get(

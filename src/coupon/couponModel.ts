@@ -1,5 +1,5 @@
 import mongoose from "mongoose";
-import { Coupon } from "./couponTypes";
+import { COUPON_TYPES, Coupon } from "./couponTypes";
 
 const couponSchema = new mongoose.Schema<Coupon>(
   {
@@ -15,11 +15,30 @@ const couponSchema = new mongoose.Schema<Coupon>(
       uppercase: true,
       trim: true,
     },
+    type: {
+      type: String,
+      enum: COUPON_TYPES,
+      default: "percentage",
+    },
     discount: {
       type: Number,
       required: true,
-      min: 0.01,
+      default: 0,
+      min: 0,
       max: 100,
+    },
+    minOrderValue: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    isActive: {
+      type: Boolean,
+      default: true,
+    },
+    showOnStorefront: {
+      type: Boolean,
+      default: false,
     },
     validUpto: {
       type: Date,

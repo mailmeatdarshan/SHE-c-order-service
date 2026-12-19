@@ -36,9 +36,18 @@ export function resolveUnitPriceFromConfig(
     for (const [groupName, chosenLabel] of Object.entries(
       options.selectedConfiguration,
     )) {
-      const group = priceConfiguration[groupName];
-      if (!group || !group.availableOptions) {
+      if (!Object.prototype.hasOwnProperty.call(priceConfiguration, groupName)) {
         return { error: `Unknown price configuration group "${groupName}"` };
+      }
+      const group = priceConfiguration[groupName];
+      if (
+        !group ||
+        !group.availableOptions ||
+        !Object.prototype.hasOwnProperty.call(group.availableOptions, chosenLabel)
+      ) {
+        return {
+          error: `Invalid option "${chosenLabel}" for "${groupName}"`,
+        };
       }
       const optionPrice = group.availableOptions[chosenLabel];
       if (typeof optionPrice !== "number" || !Number.isFinite(optionPrice) || optionPrice < 0) {
@@ -73,6 +82,11 @@ export function resolveUnitPriceFromConfig(
   }
 
   if (options.packSize) {
+    if (!Object.prototype.hasOwnProperty.call(availableOptions, options.packSize)) {
+      return {
+        error: `Invalid pack size "${options.packSize}" for product`,
+      };
+    }
     const matchedPrice = availableOptions[options.packSize];
     if (
       typeof matchedPrice !== "number" ||
